@@ -22,6 +22,15 @@ const MANAGER_TIMEZONES = {
   'Max Kuklin': { timezone: 'America/New_York', utcOffset: -5 }          // Works EST hours
 };
 
+// Company holidays (dates when no one is working)
+// Format: array of objects with { start: 'YYYY-MM-DD', end: 'YYYY-MM-DD' } or just { date: 'YYYY-MM-DD' }
+const COMPANY_HOLIDAYS = [
+  // Christmas to New Year holiday period
+  { start: '2024-12-25', end: '2025-01-01' },
+  { start: '2025-12-25', end: '2026-01-01' },
+  { start: '2026-12-25', end: '2027-01-01' }
+];
+
 // Calculate UTC hour range for a person's 8 AM - 5 PM in their timezone
 function getPersonBusinessHours(personName) {
   const tz = MANAGER_TIMEZONES[personName];
@@ -40,6 +49,27 @@ function getPersonBusinessHours(personName) {
   end = ((end % 24) + 24) % 24;
   
   return { start, end };
+}
+
+/**
+ * Check if a date falls on a company holiday
+ */
+function isHoliday(date) {
+  const dateStr = date.toISOString().split('T')[0]; // YYYY-MM-DD format
+
+  for (const holiday of COMPANY_HOLIDAYS) {
+    if (holiday.date && dateStr === holiday.date) {
+      return true;
+    }
+    if (holiday.start && holiday.end) {
+      const start = new Date(holiday.start + 'T00:00:00Z');
+      const end = new Date(holiday.end + 'T23:59:59Z');
+      if (date >= start && date <= end) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -76,26 +106,26 @@ function isBusinessHours(date, personName = null) {
 function getNextBusinessHour(date, personName = null) {
   const result = new Date(date);
   const hours = personName ? getPersonBusinessHours(personName) : DEFAULT_BUSINESS_HOURS;
-  
-  // If weekend, move to Monday
-  while (isWeekend(result)) {
+
+  // If weekend or holiday, move to next day
+  while (isWeekend(result) || isHoliday(result)) {
     result.setUTCDate(result.getUTCDate() + 1);
     result.setUTCHours(hours.start, 0, 0, 0);
   }
-  
+
   // If after hours, move to next business day start
   if (result.getUTCHours() >= hours.end) {
     result.setUTCDate(result.getUTCDate() + 1);
     result.setUTCHours(hours.start, 0, 0, 0);
-    // Check if new day is weekend
+    // Check if new day is weekend or holiday
     return getNextBusinessHour(result, personName);
   }
-  
+
   // If before hours, move to business hours start
   if (result.getUTCHours() < hours.start) {
     result.setUTCHours(hours.start, 0, 0, 0);
   }
-  
+
   return result;
 }
 
@@ -113,9 +143,9 @@ export function calculateBusinessMinutes(start, end, personName = null) {
   
   let current = new Date(startDate);
   let businessMinutes = 0;
-  
+
   // Move to next business hour if starting outside business hours
-  if (isWeekend(current) || !isBusinessHours(current, personName)) {
+  if (isWeekend(current) || isHoliday(current) || !isBusinessHours(current, personName)) {
     current = getNextBusinessHour(current, personName);
   }
   
@@ -126,8 +156,8 @@ export function calculateBusinessMinutes(start, end, personName = null) {
   
   // Calculate business hours
   while (current < endDate) {
-    // Skip weekends
-    if (isWeekend(current)) {
+    // Skip weekends and holidays
+    if (isWeekend(current) || isHoliday(current)) {
       current.setUTCDate(current.getUTCDate() + 1);
       current.setUTCHours(hours.start, 0, 0, 0);
       continue;
@@ -172,7 +202,7 @@ export function calculateBusinessMinutes(start, end, personName = null) {
  */
 export function isOutsideBusinessHours(dateString, personName = null) {
   const date = new Date(dateString);
-  return isWeekend(date) || !isBusinessHours(date, personName);
+  return isWeekend(date) || isHoliday(date) || !isBusinessHours(date, personName);
 }
 
 /**
@@ -183,7 +213,11 @@ export function isOutsideBusinessHours(dateString, personName = null) {
 export function getCreatedTimeContext(dateString, personName = null) {
   const date = new Date(dateString);
   const hours = personName ? getPersonBusinessHours(personName) : DEFAULT_BUSINESS_HOURS;
-  
+
+  if (isHoliday(date)) {
+    return 'Company Holiday';
+  }
+
   if (isWeekend(date)) {
     const day = date.getUTCDay() === 0 ? 'Sunday' : 'Saturday';
     return `${day} (Weekend)`;
