@@ -86,7 +86,7 @@ export async function fetchIssues({ maxIssues = Number(JIRA_MAX_ISSUES) || undef
   return all;
 }
 
-export async function fetchViaProject({ projectKey, maxIssues = 50 }) {
+export async function fetchViaProject({ projectKey, maxIssues = undefined }) {
   // Fallback: use /rest/api/3/project/{key}/statuses to enumerate issue keys, then fetch individually
   if (!projectKey) return [];
   const auth = Buffer.from(`${JIRA_EMAIL}:${JIRA_API_TOKEN}`).toString('base64');
@@ -104,14 +104,14 @@ export async function fetchViaProject({ projectKey, maxIssues = 50 }) {
         if (sec.issues) {
           for (const iss of sec.issues) {
             if (iss.key) keys.push(iss.key);
-            if (keys.length >= maxIssues) break;
+            if (maxIssues && keys.length >= maxIssues) break;
           }
         }
-        if (keys.length >= maxIssues) break;
+        if (maxIssues && keys.length >= maxIssues) break;
       }
     }
     // Fetch each issue individually with changelog expansion and all fields to get SLA
-    for (const key of keys.slice(0, maxIssues)) {
+    for (const key of (maxIssues ? keys.slice(0, maxIssues) : keys)) {
       try {
         const issueUrl = `${JIRA_BASE_URL}/rest/api/3/issue/${key}`;
         const issParams = {
