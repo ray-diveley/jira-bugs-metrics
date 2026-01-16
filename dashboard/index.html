@@ -1166,13 +1166,25 @@
                         stats.ticketsDuringShift++;
 
                         // Check if the on-call person who responded is the same as who was on-call
-                        const wasHandledByOnCallManager = issue.onCallPersonWhoActedFirst === whoWasOnCall;
+                        // If no tracked action but ticket is closed, check if assignee is the on-call manager
+                        let wasHandledByOnCallManager = issue.onCallPersonWhoActedFirst === whoWasOnCall;
+                        if (!issue.onCallPersonWhoActedFirst && issue.resolutionDate && issue.assigneeCurrent === whoWasOnCall) {
+                            wasHandledByOnCallManager = true;
+                        }
 
                         // Use first human action time for SLA measurement (includes non-managers)
                         // This ensures we count when Manjeet or other developers respond quickly
+                        // Also use resolution time if ticket is closed without other response
                         let actualResponseTime = issue.businessHoursToFirstHumanAction !== null ? issue.businessHoursToFirstHumanAction : issue.businessHoursToFirstOnCallAction;
 
-                        // Check if SLA was breached or met (using business hours)
+                        if (actualResponseTime === null && issue.resolutionDate !== null) {
+                            // Ticket closed without measurable response - use actual time to resolution
+                            const createdDate = new Date(issue.created);
+                            const resolvedDate = new Date(issue.resolutionDate);
+                            actualResponseTime = (resolvedDate - createdDate) / (1000 * 60); // minutes
+                        }
+
+                        // Check if SLA was breached or met (using response time or resolution time)
                         if (issue.sla && issue.sla.length > 0 && actualResponseTime !== null) {
                             const firstSla = issue.sla[0];
                             const goalMinutes = firstSla.goalDuration ? firstSla.goalDuration / (1000 * 60) : null;
@@ -1185,6 +1197,7 @@
                                         responseTime: (actualResponseTime / 60).toFixed(1),
                                         goalTime: (goalMinutes / 60).toFixed(1),
                                         created: issue.created,
+                                        resolutionDate: issue.resolutionDate,
                                         firstActionTime: issue.firstOnCallActionTime || (issue.onCallPersonWhoActedFirst ? issue.firstAssignmentTime : null),
                                         actionType: issue.firstOnCallActionType || (issue.onCallPersonWhoActedFirst ? 'assigned' : null),
                                         handledByOthers: !wasHandledByOnCallManager,
@@ -1198,6 +1211,7 @@
                                         responseTime: (actualResponseTime / 60).toFixed(1),
                                         goalTime: (goalMinutes / 60).toFixed(1),
                                         created: issue.created,
+                                        resolutionDate: issue.resolutionDate,
                                         firstActionTime: issue.firstOnCallActionTime || (issue.onCallPersonWhoActedFirst ? issue.firstAssignmentTime : null),
                                         actionType: issue.firstOnCallActionType || (issue.onCallPersonWhoActedFirst ? 'assigned' : null),
                                         handledByOthers: !wasHandledByOnCallManager,
@@ -1208,16 +1222,13 @@
                         }
 
                         // Track if ticket was handled (by anyone) or still has no response
-                        // Only count real human responses, not automation assignments
-                        const hasOnCallResponse = issue.firstOnCallActionTime !== null;
-                        const hasAssigneeComment = issue.firstAssigneeCommentTime !== null;
-                        const hasHumanAction = issue.businessHoursToFirstHumanAction !== null; // SLA responder took action
-                        const hasHumanAssignment = issue.firstAssignmentTime && issue.assignedBy &&
-                                                   !issue.assignedBy.toLowerCase().includes('automation');
-                        const hasAnyResponse = hasOnCallResponse || hasAssigneeComment || hasHumanAction || hasHumanAssignment;
+                        // Use same logic as kpi.html: check for response time or resolution
+                        const hasResponseTime = issue.businessHoursToFirstOnCallAction !== null ||
+                                              issue.businessHoursToFirstHumanAction !== null ||
+                                              issue.resolutionDate !== null;
 
-                        if (!hasAnyResponse) {
-                            // No action taken yet by anyone (excluding automation) - this is a problem
+                        if (!hasResponseTime) {
+                            // No measurable response time yet and not closed - pending
                             stats.noResponse++;
                             stats.noResponseTickets.push({
                                 key: issue.key,
@@ -1227,11 +1238,11 @@
                                 assignee: issue.assigneeCurrent
                             });
                         } else {
-                            // Someone took action - count as handled
+                            // Has response time - count as handled
                             stats.ticketsHandled++;
 
                             if (actualResponseTime !== null) {
-                                // Use the on-call response time for average
+                                // Use the response time for average
                                 stats.responseTimes.push(actualResponseTime);
                             }
                         }
@@ -1293,19 +1304,30 @@
                                 const createdStr = createdDate.toLocaleString('en-US', {
                                     month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
                                 });
-                                const actionStr = actionDate ? actionDate.toLocaleString('en-US', {
-                                    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
-                                }) : 'No response';
-                                const actionTypeStr = ticket.actionType === 'comment' ? 'commented' : 'assigned';
+
                                 const handledByBadge = ticket.handledByOthers ?
                                     '<span style="display: inline-block; background: #e0e7ff; color: #4f46e5; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; margin-left: 8px; font-weight: 600;">👤 Handled by others</span>' : '';
 
-                                // Build details text
-                                let detailsText = '';
-                                if (ticket.handledByOthers) {
-                                    detailsText = `📅 Created: ${createdStr} → ${actionTypeStr} by ${ticket.handledBy || 'Unknown'} at ${actionStr}`;
+                                // Build details text based on action availability
+                                let detailsText;
+                                if (!actionDate) {
+                                    // No tracked action - show when it was closed
+                                    const resolvedDate = ticket.resolutionDate ? new Date(ticket.resolutionDate) : null;
+                                    const resolvedStr = resolvedDate ? resolvedDate.toLocaleString('en-US', {
+                                        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
+                                    }) : 'Unknown';
+                                    detailsText = `📅 Created: ${createdStr} → closed: ${resolvedStr}`;
                                 } else {
-                                    detailsText = `📅 Created: ${createdStr} → ${actionDate ? actionTypeStr : 'no action'}: ${actionStr}`;
+                                    const actionStr = actionDate.toLocaleString('en-US', {
+                                        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
+                                    });
+                                    const actionTypeStr = ticket.actionType === 'comment' ? 'commented' : 'assigned';
+
+                                    if (ticket.handledByOthers) {
+                                        detailsText = `📅 Created: ${createdStr} → ${actionTypeStr} by ${ticket.handledBy || 'Unknown'} at ${actionStr}`;
+                                    } else {
+                                        detailsText = `📅 Created: ${createdStr} → ${actionTypeStr}: ${actionStr}`;
+                                    }
                                 }
 
                                 oncallRowsHtml += `

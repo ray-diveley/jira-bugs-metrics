@@ -440,12 +440,18 @@
         // Use the better response time: either on-call action or human action (whichever is faster)
         // This ensures that when others help (like Katelyn, Manjeet), we count their faster response
         let responseTime = null;
+
         if (issue.businessHoursToFirstOnCallAction !== null && issue.businessHoursToFirstHumanAction !== null) {
           responseTime = Math.min(issue.businessHoursToFirstOnCallAction, issue.businessHoursToFirstHumanAction);
         } else if (issue.businessHoursToFirstOnCallAction !== null) {
           responseTime = issue.businessHoursToFirstOnCallAction;
         } else if (issue.businessHoursToFirstHumanAction !== null) {
           responseTime = issue.businessHoursToFirstHumanAction;
+        } else if (issue.resolutionDate !== null) {
+          // Ticket closed without measurable response - use actual time to resolution
+          const createdDate = new Date(issue.created);
+          const resolvedDate = new Date(issue.resolutionDate);
+          responseTime = (resolvedDate - createdDate) / (1000 * 60); // minutes
         }
 
         if (issue.sla && issue.sla.length > 0) {
@@ -454,7 +460,7 @@
 
           if (slaGoalMinutes !== null) {
             if (responseTime !== null) {
-              // Only count responded tickets in total for compliance %
+              // Has response time (or resolution time) - check against SLA
               managerStats[manager].total++;
               managerStats[manager].responseTimes.push(responseTime);
 
@@ -465,7 +471,7 @@
                 managerStats[manager].breached++;
               }
             } else {
-              // Track pending separately (not included in compliance %)
+              // Track pending separately - truly no response yet and not closed
               managerStats[manager].pending++;
             }
           }
@@ -558,14 +564,18 @@
         }
       });
 
+      // Calculate totals from manager table (sum of individual manager stats)
+      const totalBreachedFromManagers = Object.values(managerStats).reduce((sum, stats) => sum + stats.breached, 0);
+      const totalPendingFromManagers = Object.values(managerStats).reduce((sum, stats) => sum + stats.pending, 0);
+
       return {
         overall: {
           complianceRate: overallComplianceRate,
           totalTickets: totalOnCallHoursTickets,
           metSLA: metSLA,
-          breachedSLA: totalWithSLA - metSLA,
+          breachedSLA: totalBreachedFromManagers,  // Use sum from manager table
           avgResponseTime: avgResponseTime,
-          pendingSLA: totalOnCallHoursTickets - totalWithSLA
+          pendingSLA: totalPendingFromManagers  // Use sum from manager table
         },
         onCallManagerKPIs,
         managerKPIs: onCallManagerKPIs, // Combined table expects this name
