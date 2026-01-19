@@ -405,16 +405,22 @@
         }
 
         // Only count tickets during on-call coverage hours
-        if (!isOffHours(issue) && issue.sla && issue.sla.length > 0 && issue.businessHoursToFirstOnCallAction !== null) {
+        // Include tickets with no response as breaches
+        if (!isOffHours(issue) && issue.sla && issue.sla.length > 0) {
           const firstSla = issue.sla[0];
           const slaGoalMinutes = firstSla.goalDuration ? firstSla.goalDuration / (1000 * 60) : null;
 
           if (slaGoalMinutes !== null) {
             totalWithSLA++;
             const responseTime = issue.businessHoursToFirstOnCallAction;
-            responseTimes.push(responseTime);
 
-            const breached = responseTime > slaGoalMinutes;
+            // Treat no-response tickets as breaches
+            const hasResponse = responseTime !== null;
+            if (hasResponse) {
+              responseTimes.push(responseTime);
+            }
+
+            const breached = !hasResponse || responseTime > slaGoalMinutes;
             if (!breached) {
               metSLA++;
             }
@@ -479,7 +485,9 @@
       });
 
       const onCallManagerKPIs = Object.entries(managerStats).map(([manager, stats]) => {
-        const complianceRate = stats.total > 0 ? ((stats.met / stats.total) * 100).toFixed(1) : '0.0';
+        // Include pending (no-response) tickets in total and treat them as breaches
+        const totalWithPending = stats.met + stats.breached + stats.pending;
+        const complianceRate = totalWithPending > 0 ? ((stats.met / totalWithPending) * 100).toFixed(1) : '0.0';
         const avgResponseTime = stats.responseTimes.length > 0
           ? (stats.responseTimes.reduce((a, b) => a + b, 0) / stats.responseTimes.length).toFixed(0) + ' min'
           : 'N/A';

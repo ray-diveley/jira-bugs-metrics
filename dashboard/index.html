@@ -921,12 +921,15 @@
                     );
 
                     // Check SLA status based on on-call response time (using business hours)
-                    if (issue.sla && issue.sla.length > 0 && issue.businessHoursToFirstOnCallAction !== null) {
+                    // Include tickets with no response as breaches
+                    if (issue.sla && issue.sla.length > 0) {
                         const firstSla = issue.sla[0];
                         const goalMinutes = firstSla.goalDuration ? firstSla.goalDuration / (1000 * 60) : null;
 
                         if (goalMinutes !== null) {
-                            const breached = issue.businessHoursToFirstOnCallAction > goalMinutes;
+                            // Treat no-response tickets as breaches
+                            const hasResponse = issue.businessHoursToFirstOnCallAction !== null;
+                            const breached = !hasResponse || issue.businessHoursToFirstOnCallAction > goalMinutes;
 
                             // Overall stats
                             overallTotal++;
@@ -1149,12 +1152,104 @@
                     };
                 });
 
+                // Initialize "Outside coverage" category
+                onCallStats['Outside coverage'] = {
+                    ticketsDuringShift: 0,
+                    ticketsHandled: 0,
+                    noResponse: 0,
+                    responseTimes: [],
+                    breachedTickets: [],
+                    metTickets: [],
+                    noResponseTickets: [],
+                    slaMetCount: 0,
+                    slaBreachedCount: 0
+                };
+
                 data.metrics.forEach(issue => {
                     const whoWasOnCallEmail = issue.whoWasOnCall;
 
-                    // Skip special labels like [Weekend], [After Hours], etc.
-                    if (!whoWasOnCallEmail || (whoWasOnCallEmail.startsWith('[') && whoWasOnCallEmail.endsWith(']'))) {
+                    // Check if this is an outside coverage ticket
+                    const isOutsideCoverage = whoWasOnCallEmail && (whoWasOnCallEmail.startsWith('[') && whoWasOnCallEmail.endsWith(']'));
+
+                    if (!whoWasOnCallEmail) {
                         return;
+                    }
+
+                    // Process outside coverage tickets separately
+                    if (isOutsideCoverage) {
+                        const stats = onCallStats['Outside coverage'];
+                        stats.ticketsDuringShift++;
+
+                        // Use first human action time for SLA measurement
+                        let actualResponseTime = issue.businessHoursToFirstHumanAction !== null ? issue.businessHoursToFirstHumanAction : issue.businessHoursToFirstOnCallAction;
+
+                        if (actualResponseTime === null && issue.resolutionDate !== null) {
+                            const createdDate = new Date(issue.created);
+                            const resolvedDate = new Date(issue.resolutionDate);
+                            actualResponseTime = (resolvedDate - createdDate) / (1000 * 60);
+                        }
+
+                        // Check if SLA was breached or met
+                        if (issue.sla && issue.sla.length > 0 && actualResponseTime !== null) {
+                            const firstSla = issue.sla[0];
+                            const goalMinutes = firstSla.goalDuration ? firstSla.goalDuration / (1000 * 60) : null;
+                            if (goalMinutes !== null) {
+                                if (actualResponseTime > goalMinutes) {
+                                    stats.slaBreachedCount++;
+                                    stats.breachedTickets.push({
+                                        key: issue.key,
+                                        summary: issue.summary,
+                                        responseTime: (actualResponseTime / 60).toFixed(1),
+                                        goalTime: (goalMinutes / 60).toFixed(1),
+                                        created: issue.created,
+                                        resolutionDate: issue.resolutionDate,
+                                        firstActionTime: issue.firstOnCallActionTime || issue.firstAssignmentTime,
+                                        actionType: issue.firstOnCallActionType || 'assigned',
+                                        handledByOthers: false,
+                                        handledBy: issue.onCallPersonWhoActedFirst,
+                                        coverageType: whoWasOnCallEmail
+                                    });
+                                } else {
+                                    stats.slaMetCount++;
+                                    stats.metTickets.push({
+                                        key: issue.key,
+                                        summary: issue.summary,
+                                        responseTime: (actualResponseTime / 60).toFixed(1),
+                                        goalTime: (goalMinutes / 60).toFixed(1),
+                                        created: issue.created,
+                                        resolutionDate: issue.resolutionDate,
+                                        firstActionTime: issue.firstOnCallActionTime || issue.firstAssignmentTime,
+                                        actionType: issue.firstOnCallActionType || 'assigned',
+                                        handledByOthers: false,
+                                        handledBy: issue.onCallPersonWhoActedFirst,
+                                        coverageType: whoWasOnCallEmail
+                                    });
+                                }
+                            }
+                        }
+
+                        const hasResponseTime = issue.businessHoursToFirstOnCallAction !== null ||
+                                              issue.businessHoursToFirstHumanAction !== null ||
+                                              issue.resolutionDate !== null;
+
+                        if (!hasResponseTime) {
+                            stats.noResponse++;
+                            stats.noResponseTickets.push({
+                                key: issue.key,
+                                summary: issue.summary,
+                                created: issue.created,
+                                status: issue.status,
+                                assignee: issue.assigneeCurrent,
+                                coverageType: whoWasOnCallEmail
+                            });
+                        } else {
+                            stats.ticketsHandled++;
+                            if (actualResponseTime !== null) {
+                                stats.responseTimes.push(actualResponseTime);
+                            }
+                        }
+
+                        return; // Skip regular processing for outside coverage
                     }
 
                     const whoWasOnCall = emailToNameMap[whoWasOnCallEmail] || whoWasOnCallEmail;
@@ -1252,10 +1347,18 @@
                 const oncallTbody = document.getElementById('oncall-tbody');
                 let oncallRowsHtml = '';
 
-                Object.entries(onCallStats)
-                    .sort((a, b) => b[1].ticketsDuringShift - a[1].ticketsDuringShift)
-                    .forEach(([person, stats], idx) => {
-                        const totalWithSla = stats.slaMetCount + stats.slaBreachedCount;
+                // Separate "Outside coverage" from regular managers and sort
+                const entries = Object.entries(onCallStats);
+                const regularManagers = entries.filter(([person]) => person !== 'Outside coverage')
+                    .sort((a, b) => b[1].ticketsDuringShift - a[1].ticketsDuringShift);
+                const outsideCoverage = entries.filter(([person]) => person === 'Outside coverage');
+
+                // Combine with "Outside coverage" at the end
+                const sortedEntries = [...regularManagers, ...outsideCoverage];
+
+                sortedEntries.forEach(([person, stats], idx) => {
+                        // Include no-response tickets as SLA breaches
+                        const totalWithSla = stats.slaMetCount + stats.slaBreachedCount + stats.noResponse;
                         const complianceRate = totalWithSla > 0
                             ? ((stats.slaMetCount / totalWithSla) * 100).toFixed(0)
                             : '--';
@@ -1268,7 +1371,9 @@
                                                complianceRate !== '--' && complianceRate >= 50 ? '#856404' :
                                                complianceRate !== '--' ? '#dc3545' : '#999';
 
-                        const rowStyle = stats.ticketsDuringShift === 0 ? 'color: #999; font-style: italic;' : '';
+                        const isOutsideCoverage = person === 'Outside coverage';
+                        const rowStyle = stats.ticketsDuringShift === 0 ? 'color: #999; font-style: italic;' :
+                                        isOutsideCoverage ? 'background-color: #e8f4f8;' : '';
                         const hasBreaches = stats.breachedTickets.length > 0;
                         const hasMet = stats.metTickets.length > 0;
                         const hasNoResponse = stats.noResponseTickets && stats.noResponseTickets.length > 0;
@@ -1286,9 +1391,13 @@
                         if (hasNoResponse) detailsLabel.push(`${stats.noResponseTickets.length} no response`);
                         const detailsText = detailsLabel.length > 0 ? ` <span style="color: #666; font-size: 0.85em;">(${detailsLabel.join(', ')})</span>` : '';
 
+                        const personLabel = isOutsideCoverage ?
+                            `<span style="color: #17a2b8;">${person}</span> <span style="color: #5a6c7d; font-size: 0.85em; font-weight: normal;">(Weekend/After-hours)</span>` :
+                            person;
+
                         oncallRowsHtml += `
                             <tr class="${rowClass}" ${rowClick} style="${rowStyle}">
-                                <td>${caret}<strong>${person}</strong>${detailsText}</td>
+                                <td>${caret}<strong>${personLabel}</strong>${detailsText}</td>
                                 <td style="text-align: center;">${stats.ticketsDuringShift}</td>
                                 <td style="text-align: center; color: ${stats.noResponse > 0 ? '#dc3545' : '#666'};">${stats.noResponse}</td>
                                 <td style="text-align: center; color: ${complianceColor}; font-weight: bold;">${complianceRate !== '--' ? complianceRate + '%' : '--'}</td>
@@ -1296,8 +1405,14 @@
                             </tr>
                         `;
 
-                        // Breach detail rows
+                        // Breach detail rows - using nested table
                         if (hasBreaches) {
+                            oncallRowsHtml += `
+                                <tr class="oncall-detail-row" id="${personId}-detail" style="display:none;">
+                                    <td colspan="5" style="padding: 0; border: none;">
+                                        <table style="width: 100%; background: #fff3f3; margin: 0;">
+                                            <tbody>
+                            `;
                             stats.breachedTickets.forEach(ticket => {
                                 const createdDate = new Date(ticket.created);
                                 const actionDate = ticket.firstActionTime ? new Date(ticket.firstActionTime) : null;
@@ -1308,10 +1423,11 @@
                                 const handledByBadge = ticket.handledByOthers ?
                                     '<span style="display: inline-block; background: #e0e7ff; color: #4f46e5; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; margin-left: 8px; font-weight: 600;">👤 Handled by others</span>' : '';
 
-                                // Build details text based on action availability
+                                const coverageBadge = ticket.coverageType ?
+                                    `<span style="display: inline-block; background: #fff3cd; color: #856404; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; margin-left: 8px; font-weight: 600;">${ticket.coverageType}</span>` : '';
+
                                 let detailsText;
                                 if (!actionDate) {
-                                    // No tracked action - show when it was closed
                                     const resolvedDate = ticket.resolutionDate ? new Date(ticket.resolutionDate) : null;
                                     const resolvedStr = resolvedDate ? resolvedDate.toLocaleString('en-US', {
                                         month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
@@ -1325,36 +1441,52 @@
 
                                     if (ticket.handledByOthers) {
                                         detailsText = `📅 Created: ${createdStr} → ${actionTypeStr} by ${ticket.handledBy || 'Unknown'} at ${actionStr}`;
+                                    } else if (ticket.coverageType && ticket.handledBy) {
+                                        // For outside coverage, show handler inline
+                                        detailsText = `📅 Created: ${createdStr} → ${actionTypeStr} by ${ticket.handledBy}: ${actionStr}`;
                                     } else {
                                         detailsText = `📅 Created: ${createdStr} → ${actionTypeStr}: ${actionStr}`;
                                     }
                                 }
 
                                 oncallRowsHtml += `
-                                    <tr class="oncall-detail-row" id="${personId}-detail" style="display:none; background: #fff3f3;">
-                                        <td style="padding-left: 40px;">
+                                    <tr>
+                                        <td style="width: 15%; padding: 8px 12px; padding-left: 40px;">
                                             └─ <a href="https://m3gr.atlassian.net/browse/${ticket.key}" target="_blank" style="color: #dc3545; font-weight: bold; text-decoration: none;">${ticket.key}</a>
                                         </td>
-                                        <td colspan="3" style="font-size: 0.9em; color: #666;">
-                                            ${ticket.summary}${handledByBadge}
+                                        <td style="width: 60%; padding: 8px 12px; font-size: 0.9em; color: #666;">
+                                            ${ticket.summary}${handledByBadge}${coverageBadge}
                                             <div style="font-size: 0.85em; color: #999; margin-top: 4px;">
                                                 ${detailsText}
                                             </div>
                                         </td>
-                                        <td colspan="2" style="text-align: center; color: #dc3545;">⚠️ ${ticket.responseTime}h (goal: ${ticket.goalTime}h)</td>
-                                        <td></td>
+                                        <td style="width: 25%; padding: 8px 12px; text-align: center; color: #dc3545;">⚠️ ${ticket.responseTime}h (goal: ${ticket.goalTime}h)</td>
                                     </tr>
                                 `;
                             });
+                            oncallRowsHtml += `
+                                            </tbody>
+                                        </table>
+                                    </td>
+                                </tr>
+                            `;
                         }
 
-                        // Met ticket rows (now expandable)
+                        // Met ticket rows - using nested table
                         if (hasMet) {
+                            oncallRowsHtml += `
+                                <tr class="oncall-detail-row" id="${personId}-detail" style="display:none;">
+                                    <td colspan="5" style="padding: 0; border: none;">
+                                        <table style="width: 100%; background: #f0f9ff; margin: 0;">
+                                            <tbody>
+                            `;
                             stats.metTickets.forEach(ticket => {
                                 const handledByBadge = ticket.handledByOthers ?
                                     '<span style="display: inline-block; background: #e0e7ff; color: #4f46e5; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; margin-left: 8px; font-weight: 600;">👤 Handled by others</span>' : '';
 
-                                // Add details for handled by others tickets
+                                const coverageBadge = ticket.coverageType ?
+                                    `<span style="display: inline-block; background: #fff3cd; color: #856404; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; margin-left: 8px; font-weight: 600;">${ticket.coverageType}</span>` : '';
+
                                 let detailsHtml = '';
                                 if (ticket.handledByOthers) {
                                     const createdDate = new Date(ticket.created);
@@ -1369,27 +1501,55 @@
                                     detailsHtml = `<div style="font-size: 0.85em; color: #999; margin-top: 4px;">
                                         📅 Created: ${createdStr} → ${actionTypeStr} by ${ticket.handledBy || 'Unknown'} at ${actionStr}
                                     </div>`;
+                                } else if (ticket.coverageType && ticket.handledBy) {
+                                    // For outside coverage, show handler info
+                                    const createdDate = new Date(ticket.created);
+                                    const createdStr = createdDate.toLocaleString('en-US', {
+                                        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
+                                    });
+                                    const actionDate = ticket.firstActionTime ? new Date(ticket.firstActionTime) : null;
+                                    const actionStr = actionDate ? actionDate.toLocaleString('en-US', {
+                                        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
+                                    }) : 'Unknown';
+                                    const actionTypeStr = ticket.actionType === 'comment' ? 'commented' : 'assigned';
+                                    detailsHtml = `<div style="font-size: 0.85em; color: #999; margin-top: 4px;">
+                                        📅 Created: ${createdStr} → ${actionTypeStr} by ${ticket.handledBy}: ${actionStr}
+                                    </div>`;
                                 }
 
                                 oncallRowsHtml += `
-                                    <tr class="oncall-detail-row" id="${personId}-detail" style="display:none; background: #f0f9ff;">
-                                        <td style="padding-left: 40px;">
+                                    <tr>
+                                        <td style="width: 15%; padding: 8px 12px; padding-left: 40px;">
                                             └─ <a href="https://m3gr.atlassian.net/browse/${ticket.key}" target="_blank" style="color: #28a745; font-weight: bold; text-decoration: none;">${ticket.key}</a>
                                         </td>
-                                        <td colspan="3" style="font-size: 0.9em; color: #666;">
-                                            ${ticket.summary}${handledByBadge}
+                                        <td style="width: 60%; padding: 8px 12px; font-size: 0.9em; color: #666;">
+                                            ${ticket.summary}${handledByBadge}${coverageBadge}
                                             ${detailsHtml}
                                         </td>
-                                        <td colspan="2" style="text-align: center; color: #28a745;">✓ ${ticket.responseTime}h (goal: ${ticket.goalTime}h)</td>
-                                        <td></td>
+                                        <td style="width: 25%; padding: 8px 12px; text-align: center; color: #28a745;">✓ ${ticket.responseTime}h (goal: ${ticket.goalTime}h)</td>
                                     </tr>
                                 `;
                             });
+                            oncallRowsHtml += `
+                                            </tbody>
+                                        </table>
+                                    </td>
+                                </tr>
+                            `;
                         }
 
-                        // No response ticket rows
+                        // No response ticket rows - using nested table
                         if (hasNoResponse) {
+                            oncallRowsHtml += `
+                                <tr class="oncall-detail-row" id="${personId}-detail" style="display:none;">
+                                    <td colspan="5" style="padding: 0; border: none;">
+                                        <table style="width: 100%; background: #fff9e6; margin: 0;">
+                                            <tbody>
+                            `;
                             stats.noResponseTickets.forEach(ticket => {
+                                const coverageBadge = ticket.coverageType ?
+                                    `<span style="display: inline-block; background: #fff3cd; color: #856404; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; margin-left: 8px; font-weight: 600;">${ticket.coverageType}</span>` : '';
+
                                 const createdDate = new Date(ticket.created);
                                 const createdStr = createdDate.toLocaleString('en-US', {
                                     month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
@@ -1398,21 +1558,26 @@
                                 const ageHours = ((now - createdDate) / (1000 * 60 * 60)).toFixed(1);
 
                                 oncallRowsHtml += `
-                                    <tr class="oncall-detail-row" id="${personId}-detail" style="display:none; background: #fff9e6;">
-                                        <td style="padding-left: 40px;">
+                                    <tr>
+                                        <td style="width: 15%; padding: 8px 12px; padding-left: 40px;">
                                             └─ <a href="https://m3gr.atlassian.net/browse/${ticket.key}" target="_blank" style="color: #ff9800; font-weight: bold; text-decoration: none;">${ticket.key}</a>
                                         </td>
-                                        <td colspan="3" style="font-size: 0.9em; color: #666;">
-                                            ${ticket.summary}
+                                        <td style="width: 60%; padding: 8px 12px; font-size: 0.9em; color: #666;">
+                                            ${ticket.summary}${coverageBadge}
                                             <div style="font-size: 0.85em; color: #999; margin-top: 4px;">
                                                 📅 Created: ${createdStr} | Status: ${ticket.status} | Assigned: ${ticket.assignee || 'Unassigned'}
                                             </div>
                                         </td>
-                                        <td colspan="2" style="text-align: center; color: #ff9800;">⏳ No response (${ageHours}h old)</td>
-                                        <td></td>
+                                        <td style="width: 25%; padding: 8px 12px; text-align: center; color: #ff9800;">⏳ No response (${ageHours}h old)</td>
                                     </tr>
                                 `;
                             });
+                            oncallRowsHtml += `
+                                            </tbody>
+                                        </table>
+                                    </td>
+                                </tr>
+                            `;
                         }
                     });
 
