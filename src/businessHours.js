@@ -26,9 +26,9 @@ const MANAGER_TIMEZONES = {
 // Format: array of objects with { start: 'YYYY-MM-DD', end: 'YYYY-MM-DD' } or just { date: 'YYYY-MM-DD' }
 const COMPANY_HOLIDAYS = [
   // Christmas to New Year holiday period
-  { start: '2024-12-25', end: '2025-01-01' },
-  { start: '2025-12-25', end: '2026-01-01' },
-  { start: '2026-12-25', end: '2027-01-01' }
+  { start: '2024-12-25', end: '2025-01-02' },
+  { start: '2025-12-25', end: '2026-01-02' },
+  { start: '2026-12-25', end: '2027-01-02' }
 ];
 
 // Calculate UTC hour range for a person's 8 AM - 5 PM in their timezone
