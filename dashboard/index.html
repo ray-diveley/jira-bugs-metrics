@@ -927,9 +927,17 @@
                         const goalMinutes = firstSla.goalDuration ? firstSla.goalDuration / (1000 * 60) : null;
 
                         if (goalMinutes !== null) {
-                            // Treat no-response tickets as breaches
-                            const hasResponse = issue.businessHoursToFirstOnCallAction !== null;
-                            const breached = !hasResponse || issue.businessHoursToFirstOnCallAction > goalMinutes;
+                            // Use first human action, or on-call action, or resolution time (in business hours)
+                            let responseTime = issue.businessHoursToFirstHumanAction !== null
+                                ? issue.businessHoursToFirstHumanAction
+                                : issue.businessHoursToFirstOnCallAction;
+
+                            if (responseTime === null && issue.resolutionDate !== null) {
+                                responseTime = issue.businessHoursToResolution;
+                            }
+
+                            const hasResponse = responseTime !== null;
+                            const breached = !hasResponse || responseTime > goalMinutes;
 
                             // Overall stats
                             overallTotal++;
@@ -1184,9 +1192,8 @@
                         let actualResponseTime = issue.businessHoursToFirstHumanAction !== null ? issue.businessHoursToFirstHumanAction : issue.businessHoursToFirstOnCallAction;
 
                         if (actualResponseTime === null && issue.resolutionDate !== null) {
-                            const createdDate = new Date(issue.created);
-                            const resolvedDate = new Date(issue.resolutionDate);
-                            actualResponseTime = (resolvedDate - createdDate) / (1000 * 60);
+                            // Ticket closed without measurable response - use business hours to resolution
+                            actualResponseTime = issue.businessHoursToResolution;
                         }
 
                         // Check if SLA was breached or met
@@ -1273,10 +1280,8 @@
                         let actualResponseTime = issue.businessHoursToFirstHumanAction !== null ? issue.businessHoursToFirstHumanAction : issue.businessHoursToFirstOnCallAction;
 
                         if (actualResponseTime === null && issue.resolutionDate !== null) {
-                            // Ticket closed without measurable response - use actual time to resolution
-                            const createdDate = new Date(issue.created);
-                            const resolvedDate = new Date(issue.resolutionDate);
-                            actualResponseTime = (resolvedDate - createdDate) / (1000 * 60); // minutes
+                            // Ticket closed without measurable response - use business hours to resolution
+                            actualResponseTime = issue.businessHoursToResolution;
                         }
 
                         // Check if SLA was breached or met (using response time or resolution time)
@@ -1488,11 +1493,12 @@
                                     `<span style="display: inline-block; background: #fff3cd; color: #856404; padding: 2px 8px; border-radius: 4px; font-size: 0.75em; margin-left: 8px; font-weight: 600;">${ticket.coverageType}</span>` : '';
 
                                 let detailsHtml = '';
+                                const createdDate = new Date(ticket.created);
+                                const createdStr = createdDate.toLocaleString('en-US', {
+                                    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
+                                });
+
                                 if (ticket.handledByOthers) {
-                                    const createdDate = new Date(ticket.created);
-                                    const createdStr = createdDate.toLocaleString('en-US', {
-                                        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
-                                    });
                                     const actionDate = ticket.firstActionTime ? new Date(ticket.firstActionTime) : null;
                                     const actionStr = actionDate ? actionDate.toLocaleString('en-US', {
                                         month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
@@ -1503,10 +1509,6 @@
                                     </div>`;
                                 } else if (ticket.coverageType && ticket.handledBy) {
                                     // For outside coverage, show handler info
-                                    const createdDate = new Date(ticket.created);
-                                    const createdStr = createdDate.toLocaleString('en-US', {
-                                        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
-                                    });
                                     const actionDate = ticket.firstActionTime ? new Date(ticket.firstActionTime) : null;
                                     const actionStr = actionDate ? actionDate.toLocaleString('en-US', {
                                         month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
@@ -1514,6 +1516,15 @@
                                     const actionTypeStr = ticket.actionType === 'comment' ? 'commented' : 'assigned';
                                     detailsHtml = `<div style="font-size: 0.85em; color: #999; margin-top: 4px;">
                                         📅 Created: ${createdStr} → ${actionTypeStr} by ${ticket.handledBy}: ${actionStr}
+                                    </div>`;
+                                } else if (!ticket.firstActionTime && ticket.resolutionDate) {
+                                    // Ticket resolved without tracked action - show created → closed
+                                    const resolvedDate = new Date(ticket.resolutionDate);
+                                    const resolvedStr = resolvedDate.toLocaleString('en-US', {
+                                        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true
+                                    });
+                                    detailsHtml = `<div style="font-size: 0.85em; color: #999; margin-top: 4px;">
+                                        📅 Created: ${createdStr} → closed: ${resolvedStr}
                                     </div>`;
                                 }
 

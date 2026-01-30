@@ -263,6 +263,11 @@ export function computeMetrics(issue) {
     ? calculateBusinessMinutes(created, firstHumanActionTime)
     : null;
 
+  // Calculate business hours from creation to resolution (fallback when no other action tracked)
+  const businessHoursToResolution = resolutionDate
+    ? calculateBusinessMinutes(created, resolutionDate)
+    : null;
+
   return {
     key,
     summary: fields.summary,
@@ -286,6 +291,7 @@ export function computeMetrics(issue) {
     businessHoursToFirstAssigneeComment,
     businessHoursToFirstAssigneeCommentFromCreation,
     businessHoursToFirstHumanAction,
+    businessHoursToResolution,
     createdOutsideBusinessHours: isOutsideBusinessHours(created),
     createdTimeContext: getCreatedTimeContext(created),
     sla: slaData,

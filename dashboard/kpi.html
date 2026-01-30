@@ -412,7 +412,14 @@
 
           if (slaGoalMinutes !== null) {
             totalWithSLA++;
-            const responseTime = issue.businessHoursToFirstOnCallAction;
+            // Use first human action, or on-call action, or resolution time (in business hours)
+            let responseTime = issue.businessHoursToFirstHumanAction !== null
+                ? issue.businessHoursToFirstHumanAction
+                : issue.businessHoursToFirstOnCallAction;
+
+            if (responseTime === null && issue.resolutionDate !== null) {
+              responseTime = issue.businessHoursToResolution;
+            }
 
             // Treat no-response tickets as breaches
             const hasResponse = responseTime !== null;
@@ -454,10 +461,8 @@
         } else if (issue.businessHoursToFirstHumanAction !== null) {
           responseTime = issue.businessHoursToFirstHumanAction;
         } else if (issue.resolutionDate !== null) {
-          // Ticket closed without measurable response - use actual time to resolution
-          const createdDate = new Date(issue.created);
-          const resolvedDate = new Date(issue.resolutionDate);
-          responseTime = (resolvedDate - createdDate) / (1000 * 60); // minutes
+          // Ticket closed without measurable response - use business hours to resolution
+          responseTime = issue.businessHoursToResolution;
         }
 
         if (issue.sla && issue.sla.length > 0) {
@@ -522,7 +527,16 @@
       });
 
       metrics.forEach(issue => {
-        if (!isOffHours(issue) && issue.dayOfWeek && issue.sla && issue.sla.length > 0 && issue.businessHoursToFirstOnCallAction !== null) {
+        // Use first human action, or on-call action, or resolution time (in business hours)
+        let dayResponseTime = issue.businessHoursToFirstHumanAction !== null
+            ? issue.businessHoursToFirstHumanAction
+            : issue.businessHoursToFirstOnCallAction;
+
+        if (dayResponseTime === null && issue.resolutionDate !== null) {
+          dayResponseTime = issue.businessHoursToResolution;
+        }
+
+        if (!isOffHours(issue) && issue.dayOfWeek && issue.sla && issue.sla.length > 0 && dayResponseTime !== null) {
           const firstSla = issue.sla[0];
           const slaGoalMinutes = firstSla.goalDuration ? firstSla.goalDuration / (1000 * 60) : null;
 
@@ -530,7 +544,7 @@
             const day = issue.dayOfWeek;
             if (dayStats[day]) {
               dayStats[day].total++;
-              const breached = issue.businessHoursToFirstOnCallAction > slaGoalMinutes;
+              const breached = dayResponseTime > slaGoalMinutes;
               if (!breached) {
                 dayStats[day].met++;
               } else {
