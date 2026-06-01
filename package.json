@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Collect Jira bug metrics: open times, assignee comment latency, resolution duration.",
   "main": "src/index.js",
+  "engines": { "npm": ">=11.15.0" },
   "scripts": {
     "start": "node src/index.js",
     "metrics": "node src/index.js",
